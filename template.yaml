@@ -1,0 +1,255 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Transform: AWS::Serverless-2016-10-31
+Description: UC06 - Serverless Student Feedback REST API with Weighted Canary Releases & Auto-Rollback
+
+Parameters:
+  AppVersion:
+    Type: String
+    Default: v1.0.0
+    Description: Semantic version stamped on API responses to visualize Canary traffic splitting
+  SimulateError:
+    Type: String
+    Default: "false"
+    AllowedValues: ["true", "false"]
+    Description: Set to true to simulate a broken v2 release and trigger automatic rollback
+
+Globals:
+  Function:
+    Runtime: python3.13
+    Timeout: 10
+    MemorySize: 256
+    Tracing: Active
+    Tags:
+      Project: IT317E-UC06-CanaryAPI
+      Environment: Production
+      Owner: Srijan
+
+Resources:
+  # 1. KMS Customer-Managed Key for Encryption at Rest
+  DataEncryptionKey:
+    Type: AWS::KMS::Key
+    Properties:
+      Description: KMS key for encrypting StudentFeedback DynamoDB table
+      EnableKeyRotation: true
+      KeyPolicy:
+        Version: '2012-10-17'
+        Statement:
+          - Sid: EnableRootPermissions
+            Effect: Allow
+            Principal:
+              AWS: !Sub arn:aws:iam::${AWS::AccountId}:root
+            Action: kms:*
+            Resource: '*'
+
+  # 2. Encrypted DynamoDB Table (Pay-Per-Request = $0.00 Free Tier)
+  FeedbackTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      TableName: !Sub ${AWS::StackName}-FeedbackTable
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - AttributeName: feedback_id
+          AttributeType: S
+      KeySchema:
+        - AttributeName: feedback_id
+          KeyType: HASH
+      SSESpecification:
+        SSEEnabled: true
+        SSEType: KMS
+        KMSMasterKeyId: !Ref DataEncryptionKey
+
+  # 3. API Gateway with CORS & Throttling
+  FeedbackApi:
+    Type: AWS::Serverless::Api
+    Properties:
+      Name: !Sub ${AWS::StackName}-Api
+      StageName: prod
+      TracingEnabled: true
+      MethodSettings:
+        - ResourcePath: /*
+          HttpMethod: '*'
+          ThrottlingRateLimit: 50
+          ThrottlingBurstLimit: 100
+      Cors:
+        AllowMethods: "'GET,POST,DELETE,OPTIONS'"
+        AllowHeaders: "'Content-Type'"
+        AllowOrigin: "'*'"
+
+  # 4. Main CRUD Lambda with Published Versions & 'live' Alias
+  FeedbackFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: !Sub ${AWS::StackName}-Handler
+      CodeUri: src/
+      Handler: app.lambda_handler
+      AutoPublishAlias: live
+      Environment:
+        Variables:
+          TABLE_NAME: !Ref FeedbackTable
+          APP_VERSION: !Ref AppVersion
+          SIMULATE_ERROR: !Ref SimulateError
+      Policies:
+        - DynamoDBCrudPolicy:
+            TableName: !Ref FeedbackTable
+        - KMSDecryptPolicy:
+            KeyId: !Ref DataEncryptionKey
+        - Statement:
+            - Effect: Allow
+              Action:
+                - kms:GenerateDataKey
+              Resource: !GetAtt DataEncryptionKey.Arn
+      Events:
+        GetAllFeedback:
+          Type: Api
+          Properties:
+            RestApiId: !Ref FeedbackApi
+            Path: /feedback
+            Method: GET
+        CreateFeedback:
+          Type: Api
+          Properties:
+            RestApiId: !Ref FeedbackApi
+            Path: /feedback
+            Method: POST
+        OptionsFeedback:
+          Type: Api
+          Properties:
+            RestApiId: !Ref FeedbackApi
+            Path: /feedback
+            Method: OPTIONS
+        GetSingleFeedback:
+          Type: Api
+          Properties:
+            RestApiId: !Ref FeedbackApi
+            Path: /feedback/{id}
+            Method: GET
+        DeleteFeedback:
+          Type: Api
+          Properties:
+            RestApiId: !Ref FeedbackApi
+            Path: /feedback/{id}
+            Method: DELETE
+        OptionsSingleFeedback:
+          Type: Api
+          Properties:
+            RestApiId: !Ref FeedbackApi
+            Path: /feedback/{id}
+            Method: OPTIONS
+
+  # 5. Automated Canary Rollback Lambda (Triggered Directly by CloudWatch Alarm)
+  CanaryRollbackFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: !Sub ${AWS::StackName}-AutoRollback
+      CodeUri: src/
+      Handler: rollback_hook.handler
+      Environment:
+        Variables:
+          TARGET_FUNCTION_NAME: !Ref FeedbackFunction
+          TARGET_ALIAS: live
+      Policies:
+        - Statement:
+            - Effect: Allow
+              Action:
+                - lambda:UpdateAlias
+                - lambda:GetAlias
+              Resource: !Sub arn:aws:lambda:${AWS::Region}:${AWS::AccountId}:function:${FeedbackFunction}
+
+  # 6. CloudWatch Error Alarm (Directly Invokes CanaryRollbackFunction on Errors > 0)
+  CanaryErrorAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub ${AWS::StackName}-CanaryErrorAlarm
+      AlarmDescription: Automatically rolls back Lambda live alias weights when Errors > 0
+      Namespace: AWS/Lambda
+      MetricName: Errors
+      Dimensions:
+        - Name: FunctionName
+          Value: !Ref FeedbackFunction
+        - Name: Resource
+          Value: !Sub ${FeedbackFunction}:live
+      Statistic: Sum
+      Period: 60
+      EvaluationPeriods: 1
+      Threshold: 0
+      ComparisonOperator: GreaterThanThreshold
+      TreatMissingData: notBreaching
+      AlarmActions:
+        - !GetAtt CanaryRollbackFunction.Arn
+
+  # 7. CloudWatch Live Monitoring Dashboard
+  CanaryDashboard:
+    Type: AWS::CloudWatch::Dashboard
+    Properties:
+      DashboardName: !Sub ${AWS::StackName}-Observability
+      DashboardBody: !Sub |
+        {
+          "widgets": [
+            {
+              "type": "metric",
+              "x": 0, "y": 0, "width": 12, "height": 6,
+              "properties": {
+                "metrics": [
+                  [ "AWS/Lambda", "Invocations", "FunctionName", "${FeedbackFunction}", { "stat": "Sum", "label": "Total Invocations" } ],
+                  [ ".", "Errors", ".", ".", { "stat": "Sum", "color": "#d62728", "label": "Lambda Errors (Rollback Trigger)" } ]
+                ],
+                "period": 60,
+                "region": "${AWS::Region}",
+                "title": "Lambda Invocations vs Errors"
+              }
+            },
+            {
+              "type": "metric",
+              "x": 12, "y": 0, "width": 12, "height": 6,
+              "properties": {
+                "metrics": [
+                  [ "AWS/Lambda", "Duration", "FunctionName", "${FeedbackFunction}", { "stat": "Average", "label": "Avg Latency (ms)" } ],
+                  [ "...", { "stat": "p95", "label": "P95 Latency (ms)" } ]
+                ],
+                "period": 60,
+                "region": "${AWS::Region}",
+                "title": "API Latency (Average & P95)"
+              }
+            }
+          ]
+        }
+
+  # 8. S3 Static Website Bucket for the Canary Visualizer Frontend
+  FrontendBucket:
+    Type: AWS::S3::Bucket
+    Properties:
+      BucketName: !Sub ${AWS::StackName}-ui-${AWS::AccountId}
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: false
+        BlockPublicPolicy: false
+        IgnorePublicAcls: false
+        RestrictPublicBuckets: false
+      WebsiteConfiguration:
+        IndexDocument: index.html
+
+  FrontendBucketPolicy:
+    Type: AWS::S3::BucketPolicy
+    Properties:
+      Bucket: !Ref FrontendBucket
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Sid: PublicReadForFrontend
+            Effect: Allow
+            Principal: '*'
+            Action: s3:GetObject
+            Resource: !Sub ${FrontendBucket.Arn}/*
+
+Outputs:
+  ApiEndpoint:
+    Description: Public HTTPS API Gateway Endpoint
+    Value: !Sub https://${FeedbackApi}.execute-api.${AWS::Region}.amazonaws.com/prod/feedback
+  FrontendWebsiteUrl:
+    Description: Live Campus Feedback & Canary Visualizer Portal URL
+    Value: !GetAtt FrontendBucket.WebsiteURL
+  FrontendBucketName:
+    Description: S3 Bucket Name for uploading index.html
+    Value: !Ref FrontendBucket
+  DashboardUrl:
+    Description: CloudWatch Live Monitoring Dashboard Link
+    Value: !Sub https://${AWS::Region}.console.aws.amazon.com/cloudwatch/home?region=${AWS::Region}#dashboards:name=${AWS::StackName}-Observability

@@ -1,0 +1,23 @@
+version: 0.2
+
+phases:
+  install:
+    runtime-versions:
+      python: 3.13
+    commands:
+      - pip install --upgrade pip pytest bandit cfn-lint aws-sam-cli
+      - pip install -r src/requirements.txt
+  pre_build:
+    commands:
+      - echo "Running unit tests, Bandit SAST, and SAM lint..."
+      - pytest -v
+      - bandit -r src/ -ll
+      - sam validate --lint --template template.yaml
+  build:
+    commands:
+      - echo "Building SAM application..."
+      - sam build --template template.yaml
+  post_build:
+    commands:
+      - echo "Deploying Canary-ready stack to ap-south-1..."
+      - sam deploy --stack-name uc06-canary-feedback --region ap-south-1 --capabilities CAPABILITY_IAM --resolve-s3 --no-confirm-changeset --no-fail-on-empty-changeset

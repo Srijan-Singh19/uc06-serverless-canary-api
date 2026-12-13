@@ -1,0 +1,119 @@
+﻿<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>UC06 Campus Course Feedback & Canary Visualizer</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+</head>
+<body class="bg-slate-950 text-slate-100 min-h-screen font-sans">
+  <div class="max-w-5xl mx-auto px-4 py-8 space-y-6">
+    <div class="flex flex-col md:flex-row md:items-center md:justify-between gap-4 border-b border-slate-800 pb-6">
+      <div>
+        <p class="text-xs font-semibold tracking-wider uppercase text-sky-400">IT317E DevOps - UC06 Canary Deployment</p>
+        <h1 class="text-3xl font-bold text-white mt-1">Campus Course Feedback Portal</h1>
+        <p class="text-sm text-slate-400 mt-1">Serverless API Gateway + Lambda Weighted Canary + KMS DynamoDB</p>
+      </div>
+      <div id="versionBadge" class="px-4 py-2 rounded-xl bg-slate-900 border border-slate-700 text-sm font-mono">
+        Active Version: <span id="activeVersionText" class="text-emerald-400 font-bold">Connecting...</span>
+      </div>
+    </div>
+
+    <div class="bg-slate-900/80 border border-slate-800 rounded-2xl p-4 flex flex-col sm:flex-row gap-3 items-center">
+      <label class="text-xs font-semibold uppercase tracking-wider text-slate-400 whitespace-nowrap">API Gateway URL:</label>
+      <input id="apiUrlInput" type="text" value="https://ac8ewwkex4.execute-api.ap-south-1.amazonaws.com/prod/feedback"
+        class="w-full bg-slate-950 border border-slate-700 rounded-lg px-3 py-2 text-sm font-mono text-slate-200 focus:outline-none focus:border-sky-500" />
+      <button id="connectBtn" type="button" class="px-4 py-2 bg-indigo-600 hover:bg-indigo-500 rounded-lg text-sm font-semibold whitespace-nowrap transition">
+        Connect
+      </button>
+    </div>
+
+    <div class="bg-slate-900/80 border border-slate-800 rounded-2xl p-6 space-y-4">
+      <div class="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+        <div>
+          <h2 class="text-lg font-semibold text-white">Live Canary Traffic Shifting & Observability Tester</h2>
+          <p class="text-xs text-slate-400">Fires concurrent requests to observe live v1 (90%) vs v2 (10%) routing and populate CloudWatch metrics.</p>
+        </div>
+        <div class="flex gap-2">
+          <button id="burst20Btn" type="button" class="px-4 py-2 bg-amber-500 hover:bg-amber-400 text-slate-950 font-semibold rounded-lg text-sm transition">
+            Test Canary Split (20 Reqs)
+          </button>
+          <button id="burst50Btn" type="button" class="px-4 py-2 bg-rose-600 hover:bg-rose-500 text-white font-semibold rounded-lg text-sm transition">
+            Load Burst (50 Reqs)
+          </button>
+        </div>
+      </div>
+
+      <div class="grid grid-cols-3 gap-4 text-center">
+        <div class="bg-slate-950 border border-slate-800 rounded-xl p-4">
+          <p class="text-xs text-slate-400">v1.0.0 (Stable Baseline)</p>
+          <p id="v1Count" class="text-2xl font-bold text-sky-400 mt-1">0 (0%)</p>
+        </div>
+        <div class="bg-slate-950 border border-slate-800 rounded-xl p-4">
+          <p class="text-xs text-slate-400">v2.0.0+ (Canary Release)</p>
+          <p id="v2Count" class="text-2xl font-bold text-amber-400 mt-1">0 (0%)</p>
+        </div>
+        <div class="bg-slate-950 border border-slate-800 rounded-xl p-4">
+          <p class="text-xs text-slate-400">5xx Errors (Auto-Rollback Trigger)</p>
+          <p id="errCount" class="text-2xl font-bold text-rose-500 mt-1">0 (0%)</p>
+        </div>
+      </div>
+
+      <div class="w-full h-3 bg-slate-800 rounded-full overflow-hidden flex">
+        <div id="v1Bar" class="bg-sky-500 h-full transition-all duration-300" style="width: 0%"></div>
+        <div id="v2Bar" class="bg-amber-400 h-full transition-all duration-300" style="width: 0%"></div>
+        <div id="errBar" class="bg-rose-500 h-full transition-all duration-300" style="width: 0%"></div>
+      </div>
+    </div>
+
+    <div class="grid md:grid-cols-5 gap-6">
+      <div class="md:col-span-2 bg-slate-900/80 border border-slate-800 rounded-2xl p-6 space-y-4 h-fit">
+        <h2 class="text-lg font-semibold text-white">Submit Course Feedback</h2>
+        <div>
+          <label class="block text-xs text-slate-400 mb-1">Student Name</label>
+          <input id="studentName" type="text" placeholder="e.g., Srijan Singh"
+            class="w-full bg-slate-950 border border-slate-700 rounded-lg px-3 py-2 text-sm text-white focus:outline-none focus:border-sky-500" />
+        </div>
+        <div>
+          <label class="block text-xs text-slate-400 mb-1">Course</label>
+          <select id="courseSelect" class="w-full bg-slate-950 border border-slate-700 rounded-lg px-3 py-2 text-sm text-white">
+            <option value="IT317E - DevOps Engineering">IT317E - DevOps Engineering</option>
+            <option value="CS301 - Cloud Architecture">CS301 - Cloud Architecture</option>
+            <option value="CS305 - Distributed Systems">CS305 - Distributed Systems</option>
+          </select>
+        </div>
+        <div>
+          <label class="block text-xs text-slate-400 mb-1">Rating (1 - 5)</label>
+          <select id="ratingSelect" class="w-full bg-slate-950 border border-slate-700 rounded-lg px-3 py-2 text-sm text-white">
+            <option value="5">5 - Excellent</option>
+            <option value="4">4 - Good</option>
+            <option value="3">3 - Average</option>
+            <option value="2">2 - Below Average</option>
+            <option value="1">1 - Poor</option>
+          </select>
+        </div>
+        <div>
+          <label class="block text-xs text-slate-400 mb-1">Comment</label>
+          <textarea id="commentInput" rows="3" placeholder="Share constructive feedback..."
+            class="w-full bg-slate-950 border border-slate-700 rounded-lg px-3 py-2 text-sm text-white focus:outline-none focus:border-sky-500"></textarea>
+        </div>
+        <button id="submitBtn" type="button" class="w-full py-2.5 bg-emerald-600 hover:bg-emerald-500 rounded-lg text-sm font-semibold text-white transition">
+          Post Feedback
+        </button>
+      </div>
+
+      <div class="md:col-span-3 bg-slate-900/80 border border-slate-800 rounded-2xl p-6 space-y-4">
+        <div class="flex items-center justify-between">
+          <h2 class="text-lg font-semibold text-white">Recent Student Feedback</h2>
+          <button id="refreshBtn" type="button" class="text-xs text-sky-400 hover:underline">Refresh</button>
+        </div>
+        <div id="feedbackList" class="space-y-3 text-sm text-slate-400">
+          Loading feedback from API Gateway...
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <script src="app.js"></script>
+</body>
+</html>
