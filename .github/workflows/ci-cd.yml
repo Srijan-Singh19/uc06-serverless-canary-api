@@ -2,7 +2,8 @@ name: UC06 Serverless Canary CI/CD Pipeline
 
 on:
   push:
-    branches: [ "main" ]
+    branches:
+      - main
   workflow_dispatch:
 
 permissions:
@@ -24,13 +25,13 @@ jobs:
       - name: Set up AWS SAM CLI
         uses: aws-sam/setup-sam@v2
 
-      - name: Install Security Linters & Dependencies
+      - name: Install Security Linters and Dependencies
         run: |
           python -m pip install --upgrade pip
           pip install bandit cfn-lint
           if [ -f src/requirements.txt ]; then pip install -r src/requirements.txt; fi
 
-      - name: Run Bandit SAST Security Scan & SAM Template Lint
+      - name: Run Bandit SAST Security Scan and SAM Template Lint
         run: |
           bandit -r src/ -ll
           sam validate --lint --template template.yaml
@@ -38,13 +39,13 @@ jobs:
       - name: Build Serverless Application
         run: sam build --template template.yaml
 
-      - name: Assume AWS IAM Role via OIDC (Zero Long-Lived Keys)
+      - name: Assume AWS IAM Role via OIDC
         uses: aws-actions/configure-aws-credentials@v4
         with:
           role-to-assume: arn:aws:iam::301811561403:role/GitHubActionsCanaryDeployRole
           aws-region: ap-south-1
 
-      - name: Deploy Canary Stack to AWS (ap-south-1)
+      - name: Deploy Canary Stack to AWS
         run: |
           sam deploy \
             --stack-name uc06-canary-feedback \
