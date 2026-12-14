@@ -15,44 +15,69 @@
 Instead of pointing Amazon API Gateway to a mutable `$LATEST` function, traffic is routed through an immutable **`:live` Lambda Alias** using **Weighted Alias Routing (`RoutingConfig`)**. When a new release (`v2.0.0`) is introduced at 20% traffic weight, 80% of users remain safely on the verified baseline (`v1.0.0`). If an anomalous canary build (`v2.0.1-buggy`) triggers HTTP `5xx` errors, a **CloudWatch Metric Alarm** immediately invokes a dedicated **Auto-Rollback Lambda (`CanaryRollbackFunction`)** to reset `AdditionalVersionWeights` to `{}`, restoring 100% baseline availability within 60 seconds.
 
 ---
-
 ## 2. System Architecture & Self-Healing Canary Flow
 
-```
-                        +---------------------------------------+
-                        |       GitHub Repository (main)        |
-                        |  Bandit SAST + SAM Lint + OIDC Auth   |
-                        +-------------------+-------------------+
-                                            |
-                                    Zero-Key AWS OIDC
-                                 (sts:AssumeRoleWithWebIdentity)
-                                            v
-+-----------------------+       +-----------+-----------+       +-----------------------+
-|   S3 Static Website   | HTTPS |  Amazon API Gateway   |       |   Amazon CloudWatch   |
-|  Canary Visualizer UI |------>|  Stage: /prod         |       |   CanaryErrorAlarm    |
-|  (Traffic Split Bar)  |       |  CORS + Rate Throttle |       |   (5xx Error Metric)  |
-+-----------------------+       +-----------+-----------+       +-----------+-----------+
-                                            |                               |
-                                  Alias: :live (Weighted)            ALARM Trigger (<60s)
-                                   /                 \                      |
-                        80% Weight/                   \20% Weight           v
-                                 v                     v        +-----------------------+
-                +----------------+----+   +------------+------+ | CanaryRollbackFunction|
-                |  Lambda Version 6   |   |  Lambda Version 7 | |  Updates :live Alias  |
-                |  Baseline (v1.0.0)  |   |  Canary (v2.0.0)  | |  Resets Weights -> 0% |
-                +----------------+----+   +------------+------+ +-----------------------+
-                                  \                   /
-                                   \                 /
-                                    v               v
-                        +---------------------------------------+
-                        |           Amazon DynamoDB             |
-                        |   Table: uc06-canary-feedback-table   |
-                        |   Encryption: AWS KMS SSE + PITR      |
-                        +---------------------------------------+
-```
+### Architecture Overview
 
----
+```mermaid
+flowchart TB
+    subgraph CICD["Zero-Key CI/CD Pipeline (GitHub Actions)"]
+        GH["GitHub Repository (main)<br/>Srijan-Singh19/uc06-serverless-canary-api"]
+        SAST["Bandit SAST Scan &<br/>SAM Template Lint (cfn-lint)"]
+        OIDC["AWS IAM OIDC Provider<br/>(sts:AssumeRoleWithWebIdentity)<br/>GitHubActionsCanaryDeployRole"]
+        SAM["AWS SAM Build & Deploy<br/>Stack: uc06-canary-feedback (ap-south-1)"]
 
+        GH --> SAST --> OIDC --> SAM
+    end
+
+    subgraph Client["Client & Observability Layer"]
+        S3["Amazon S3 Static Website<br/>Canary Traffic Visualizer UI<br/>(Traffic Split Progress Bar)"]
+    end
+
+    subgraph AWS["AWS Serverless Production Architecture (ap-south-1)"]
+        APIGW["Amazon API Gateway (REST API)<br/>Stage: /prod/feedback<br/>CORS + Rate Throttling"]
+        ALIAS(("Lambda Alias: :live<br/>Weighted RoutingConfig"))
+
+        V6["Lambda Version 6<br/>Baseline: v1.0.0<br/>(Stable Production)"]
+        V7["Lambda Version 7<br/>Canary: v2.0.0<br/>(New Feature Release)"]
+        V8["Lambda Version 8<br/>Buggy Canary: v2.0.1-buggy<br/>(SIMULATE_ERROR=true)"]
+
+        DDB[("Amazon DynamoDB<br/>uc06-canary-feedback-table<br/>AWS KMS SSE + PITR")]
+
+        CW["Amazon CloudWatch Alarm<br/>CanaryErrorAlarm<br/>(Monitors 5xx Error Spike)"]
+        RB["Auto-Rollback Lambda<br/>CanaryRollbackFunction<br/>(Resets Weights to 0%)"]
+    end
+
+    SAM -. "Deploys IaC Resources" .-> APIGW
+    SAM -. "Deploys Functions & Alarm" .-> V6
+
+    S3 -- "HTTPS GET / POST / DELETE<br/>(Reads X-App-Version Header)" --> APIGW
+    APIGW -- "Invokes Immutable Alias" --> ALIAS
+
+    ALIAS -- "80% Traffic Weight" --> V6
+    ALIAS -- "20% Traffic Weight" --> V7
+    ALIAS -. "20% Fault Test" .-> V8
+
+    V6 -- "Read / Write Feedback" --> DDB
+    V7 -- "Read / Write Feedback" --> DDB
+    V8 -- "Returns HTTP 500" --> APIGW
+
+    APIGW -- "Emits 5XXError Metric" --> CW
+    CW -- "ALARM State (<60s)" --> RB
+    RB -- "lambda:UpdateAlias<br/>(AdditionalVersionWeights = {})" --> ALIAS
+
+    classDef cicdStyle fill:#1e293b,stroke:#38bdf8,stroke-width:2px,color:#f8fafc;
+    classDef baselineStyle fill:#0c4a6e,stroke:#38bdf8,stroke-width:2px,color:#f0f9ff;
+    classDef canaryStyle fill:#78350f,stroke:#fbbf24,stroke-width:2px,color:#fffbeb;
+    classDef errorStyle fill:#7f1d1d,stroke:#f87171,stroke-width:2px,color:#fef2f2;
+    classDef dataStyle fill:#064e3b,stroke:#34d399,stroke-width:2px,color:#ecfdf5;
+
+    class GH,SAST,OIDC,SAM cicdStyle;
+    class V6,ALIAS,APIGW,S3 baselineStyle;
+    class V7 canaryStyle;
+    class V8,CW,RB errorStyle;
+    class DDB dataStyle;
+```
 ## 3. Repository Structure
 
 | File / Path | Purpose |
