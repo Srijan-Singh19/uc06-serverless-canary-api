@@ -23,7 +23,7 @@ jobs:
           python-version: "3.13"
 
       - name: Set up AWS SAM CLI
-        uses: aws-sam/setup-sam@v2
+        uses: aws-actions/setup-sam@v2
 
       - name: Install Security Linters and Dependencies
         run: |
