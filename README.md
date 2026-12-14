@@ -78,6 +78,39 @@ flowchart TB
     class V8,CW,RB errorStyle;
     class DDB dataStyle;
 ```
+### Self-Healing Canary Rollback Lifecycle
+
+```mermaid
+sequenceDiagram
+    autonumber
+    actor Admin as DevOps Engineer / Portal
+    participant APIGW as API Gateway (/prod)
+    participant Alias as Lambda Alias (:live)
+    participant V6 as Version 6 (v1.0.0)
+    participant V8 as Version 8 (v2.0.1-buggy)
+    participant CW as CloudWatch Alarm
+    participant RB as CanaryRollbackFunction
+
+    Admin->>Alias: Update routing weights (80% V6 / 20% V8)
+    loop Paced Traffic Burst (50 Requests)
+        Admin->>APIGW: GET /prod/feedback
+        APIGW->>Alias: Invoke :live
+        alt 80% Baseline Traffic
+            Alias->>V6: Route request
+            V6-->>Admin: HTTP 200 OK (X-App-Version: v1.0.0)
+        else 20% Canary Traffic
+            Alias->>V8: Route request
+            V8-->>APIGW: HTTP 500 Internal Server Error
+            APIGW-->>Admin: HTTP 500 Error (Blast Radius Contained)
+        end
+    end
+
+    APIGW->>CW: Publish 5XXError Metric Spike
+    CW->>CW: Threshold Breached -> Transition to ALARM (<60s)
+    CW->>RB: Trigger Automated Rollback Event
+    RB->>Alias: UpdateAlias(FunctionVersion="6", AdditionalVersionWeights={})
+    Note over Alias,V6: 100% Traffic Automatically Restored to v1.0.0
+```
 ## 3. Repository Structure
 
 | File / Path | Purpose |
